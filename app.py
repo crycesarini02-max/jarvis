@@ -1,57 +1,163 @@
 """
-JARVIS - assistente personale minimale
---------------------------------------
-Cervello:   Gemini (gratis) con Groq come riserva automatica
-Ricerche:   Tavily (gratis, 1000 ricerche/mese) oppure DuckDuckGo (senza chiave)
-Memoria:    Supabase (database gratuito) - se manca, ricorda solo fino alla chiusura
-Interfaccia: Streamlit, utilizzabile da computer e smartphone
+JARVIS - assistente personale
+-----------------------------
+Cervello:    Gemini (gratis) con Groq come riserva automatica
+Ricerche:    Tavily (gratis, 1000 ricerche/mese) oppure DuckDuckGo (senza chiave)
+Memoria:     Supabase (database gratuito) - se manca, ricorda solo fino alla chiusura
+Interfaccia: Streamlit in stile HUD, utilizzabile da computer e smartphone
 
 Non serve modificare questo file: tutte le chiavi vanno nei "Secrets" di Streamlit.
 """
 
+import base64
 import hmac
+import io
 import json
+import math
 import re
+import tempfile
+import wave
 from datetime import datetime
+from html import escape
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 from openai import OpenAI
 
 # ---------------------------------------------------------------------------
-# Impostazioni della pagina e stile
+# Impostazioni della pagina e stile HUD
 # ---------------------------------------------------------------------------
-st.set_page_config(page_title="Jarvis", page_icon="◉", layout="centered")
+st.set_page_config(page_title="J.A.R.V.I.S.", page_icon="◉", layout="wide",
+                   initial_sidebar_state="collapsed")
+
+CIANO = "#7DD3FC"
 
 STILE = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500&display=swap');
-html, body, [class*="css"], .stMarkdown, .stChatMessage, input, textarea, button {
-    font-family: 'Inter', sans-serif !important;
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700&family=Rajdhani:wght@500;600;700&family=Inter:wght@300;400;500&family=JetBrains+Mono:wght@300;400&display=swap');
+
+/* --- sfondo a griglia --- */
+[data-testid="stAppViewContainer"] {
+    background:
+        radial-gradient(ellipse at 50% 35%, rgba(18, 40, 52, 0.55) 0%, rgba(5, 8, 10, 0) 60%),
+        linear-gradient(rgba(125, 211, 252, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(125, 211, 252, 0.035) 1px, transparent 1px),
+        #05080A;
+    background-size: auto, 44px 44px, 44px 44px, auto;
 }
-#MainMenu, footer, header [data-testid="stToolbar"], [data-testid="stDecoration"] {visibility: hidden;}
-.block-container {padding-top: 2.2rem; max-width: 760px;}
-.jv-testa {display:flex; flex-direction:column; align-items:center; margin: 0.4rem 0 1.6rem 0;}
-.jv-orb {
-    width: 64px; height: 64px; border-radius: 50%;
-    border: 1.5px solid rgba(125, 211, 252, 0.85);
-    box-shadow: 0 0 22px rgba(125, 211, 252, 0.35), inset 0 0 14px rgba(125, 211, 252, 0.25);
-    position: relative; animation: respiro 4s ease-in-out infinite;
+[data-testid="stHeader"] {background: transparent;}
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbar"] {visibility: hidden;}
+.block-container {padding-top: 1.6rem; padding-bottom: 7rem; max-width: 1500px;}
+html, body, .stMarkdown, input, textarea {font-family: 'Inter', sans-serif;}
+
+/* --- pannelli laterali --- */
+.pnl {
+    border: 1px solid rgba(125, 211, 252, 0.18);
+    background: linear-gradient(180deg, rgba(12, 24, 31, 0.72), rgba(6, 12, 16, 0.72));
+    padding: 14px 16px 16px 16px; margin-bottom: 18px;
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
 }
-.jv-orb::after {
-    content: ""; position: absolute; inset: 18px; border-radius: 50%;
-    background: radial-gradient(circle, rgba(125,211,252,0.95) 0%, rgba(125,211,252,0.05) 70%);
+.pnl-titolo {
+    font-family: 'Rajdhani', sans-serif; font-weight: 700; font-size: 0.78rem;
+    letter-spacing: 0.22em; color: #7DD3FC; margin-bottom: 10px;
 }
-@keyframes respiro {
-    0%, 100% {transform: scale(1); opacity: 0.85;}
-    50% {transform: scale(1.06); opacity: 1;}
+.pnl-titolo::before {content: "◆ "; font-size: 0.6rem; opacity: 0.8;}
+.riga {display: flex; justify-content: space-between; font-family: 'Rajdhani', sans-serif;
+       font-size: 0.92rem; color: #9FB3BF; margin: 4px 0 2px 0;}
+.riga b {color: #D8E6EE; font-weight: 600;}
+.barra {height: 4px; background: rgba(125, 211, 252, 0.10); margin-bottom: 8px;}
+.barra > div {height: 100%; background: linear-gradient(90deg, rgba(125,211,252,0.35), #7DD3FC);
+              box-shadow: 0 0 8px rgba(125, 211, 252, 0.5);}
+.numeri {display: flex; gap: 22px; margin-top: 10px;}
+.numeri div {font-family: 'Rajdhani', sans-serif; color: #6F8592; font-size: 0.72rem; letter-spacing: 0.12em;}
+.numeri span {display: block; font-family: 'JetBrains Mono', monospace; color: #E6EEF3;
+              font-size: 1.35rem; font-weight: 300; letter-spacing: 0;}
+.ricordo {font-size: 0.84rem; color: #B9C7CF; padding: 6px 0; border-bottom: 1px solid rgba(125,211,252,0.08);}
+.ricordo:last-child {border-bottom: none;}
+.azione {font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: #CFE3EC; word-break: break-word;}
+
+/* --- anello HUD --- */
+.st-key-hud {
+    position: relative !important; width: 100% !important; max-width: 600px;
+    aspect-ratio: 1 / 1; margin: 0 auto; gap: 0 !important; container-type: inline-size;
 }
-.jv-nome {margin-top: 0.9rem; letter-spacing: 0.55em; font-weight: 300; font-size: 1.05rem; color: #E6E8EB; padding-left: 0.55em;}
-.jv-sotto {margin-top: 0.25rem; font-size: 0.78rem; color: #7B828C; letter-spacing: 0.08em;}
-[data-testid="stChatMessage"] {background: transparent; padding: 0.4rem 0;}
+.st-key-hud [data-testid="stElementContainer"],
+.st-key-hud .stMarkdown, .st-key-hud [data-testid="stMarkdownContainer"] {position: static;}
+.hud-bg {position: absolute; inset: 0; z-index: 1; pointer-events: none;}
+.hud-bg svg {position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;}
+.hud-ruota {transform-origin: 50px 50px; animation: ruota 60s linear infinite;}
+.hud-ruota-inv {transform-origin: 50px 50px; animation: ruota 90s linear infinite reverse;}
+@keyframes ruota {to {transform: rotate(360deg);}}
+.hud-centro {position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center;}
+.hud-nome {font-family: 'Orbitron', sans-serif; font-weight: 700; font-size: 6.4cqw; letter-spacing: 0.08em;
+           color: #DCE6EC; text-shadow: 0 0 18px rgba(125, 211, 252, 0.35); white-space: nowrap;}
+.hud-stato {position: absolute; left: 50%; top: 73%; transform: translateX(-50%);
+            font-family: 'Rajdhani', sans-serif; font-weight: 700; letter-spacing: 0.35em;
+            font-size: max(9px, 2.1cqw); color: #CFE3EC; padding: 0.7cqw 2.4cqw 0.7cqw 2.8cqw;
+            border: 1px solid rgba(125, 211, 252, 0.35); background: rgba(8, 18, 24, 0.85); white-space: nowrap;}
+.hud-stato.attivo {color: #05080A; background: #7DD3FC; box-shadow: 0 0 18px rgba(125,211,252,0.6);
+                   animation: pulsa 1.2s ease-in-out infinite;}
+@keyframes pulsa {50% {opacity: 0.65;}}
+.hud-suggerimento {position: absolute; left: 50%; top: 79.5%; transform: translateX(-50%);
+                   font-family: 'Rajdhani', sans-serif; font-size: max(8px, 1.6cqw); letter-spacing: 0.25em;
+                   color: #5C717D; white-space: nowrap;}
+.hud-etichetta {position: absolute; transform: translate(-50%, 0); font-family: 'Rajdhani', sans-serif;
+                font-weight: 600; font-size: max(8px, 1.75cqw); letter-spacing: 0.14em; color: #9FB3BF;
+                white-space: nowrap;}
+
+/* --- anello che parla --- */
+.anello-voce {transform-origin: 50px 50px; transform: scale(calc(1 + var(--voce, 0) * 0.16));
+              transition: transform 60ms linear;}
+.st-key-hud.parla .hud-ruota {animation-duration: 7s;}
+.st-key-hud.parla .hud-ruota-inv {animation-duration: 10s;}
+.st-key-hud.parla .hud-nome {text-shadow: 0 0 calc(14px + var(--voce, 0) * 46px) rgba(125, 211, 252, 0.95);}
+.hud-stato {pointer-events: auto; cursor: pointer;}
+#jarvis-attiva-voce {position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 1000;
+    font-family: 'Rajdhani', sans-serif; font-weight: 700; letter-spacing: 0.25em; font-size: 13px;
+    color: #05080A; background: #7DD3FC; border: none; padding: 12px 22px; cursor: pointer;
+    box-shadow: 0 0 24px rgba(125, 211, 252, 0.6);}
+
+/* --- pulsanti dei nodi --- */
+.st-key-hud [class*="st-key-nodo_"] {position: absolute !important; z-index: 3; width: auto !important;
+                                     transform: translate(-50%, -50%);}
+.st-key-hud [class*="st-key-nodo_"] button {
+    width: max(38px, 8.6cqw); height: max(38px, 8.6cqw); min-height: 0; padding: 0;
+    border-radius: 50%; border: 1px solid rgba(125, 211, 252, 0.6);
+    background: radial-gradient(circle at 50% 40%, #0F2530 0%, #060B0E 75%);
+    box-shadow: 0 0 14px rgba(125, 211, 252, 0.22), inset 0 0 10px rgba(125, 211, 252, 0.12);
+    color: #7DD3FC; transition: box-shadow .2s, transform .2s;
+}
+.st-key-hud [class*="st-key-nodo_"] button:hover {
+    box-shadow: 0 0 22px rgba(125, 211, 252, 0.6), inset 0 0 12px rgba(125, 211, 252, 0.25);
+    transform: scale(1.08); border-color: #7DD3FC; color: #E6F6FD;
+}
+.st-key-hud [class*="st-key-nodo_"] button p,
+.st-key-hud [class*="st-key-nodo_"] button span {font-size: max(17px, 3.6cqw) !important;}
+
+/* --- chat --- */
+.st-key-chat {max-width: 820px; margin: 0 auto;}
+[data-testid="stChatMessage"] {
+    background: rgba(8, 16, 21, 0.6); border: 1px solid rgba(125, 211, 252, 0.10);
+    border-left: 2px solid rgba(125, 211, 252, 0.55); padding: 0.75rem 1rem; border-radius: 0;
+}
+[data-testid="stBottomBlockContainer"] {max-width: 820px; margin: 0 auto; background: transparent;}
+[data-testid="stBottom"] > div {background: transparent;}
+[data-testid="stChatInput"] {border-radius: 0; border: 1px solid rgba(125, 211, 252, 0.35);
+                             background: rgba(8, 16, 21, 0.92);}
 [data-testid="stChatInput"] textarea {font-size: 16px !important;}  /* evita lo zoom su iPhone */
-.jv-ricordo {font-size: 0.85rem; color: #C9CDD2; line-height: 1.35;}
+.accesso {display: flex; flex-direction: column; align-items: center; margin: 12vh 0 2rem 0;}
+.accesso .hud-nome {font-size: 2.2rem;}
+.accesso-sotto {font-family: 'Rajdhani', sans-serif; letter-spacing: 0.35em; color: #5C717D; margin-top: 0.6rem;}
+
+/* --- telefono --- */
+@media (max-width: 900px) {
+    .st-key-lato_sx, .st-key-lato_dx {display: none !important;}
+    .block-container {padding-left: 0.8rem; padding-right: 0.8rem; padding-top: 1rem;}
+    .hud-suggerimento {display: none;}
+}
 </style>
 """
 st.markdown(STILE, unsafe_allow_html=True)
@@ -69,15 +175,6 @@ def segreto(nome, predefinito=None):
         return predefinito
 
 
-def intestazione():
-    st.markdown(
-        '<div class="jv-testa"><div class="jv-orb"></div>'
-        '<div class="jv-nome">JARVIS</div>'
-        '<div class="jv-sotto">al suo servizio</div></div>',
-        unsafe_allow_html=True,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Accesso protetto da password
 # ---------------------------------------------------------------------------
@@ -85,22 +182,29 @@ def controllo_password():
     password = segreto("APP_PASSWORD")
     if not password or st.session_state.get("autorizzato"):
         return
-    intestazione()
-    with st.form("accesso"):
-        tentativo = st.text_input("Password", type="password", label_visibility="collapsed",
-                                  placeholder="Password")
-        entra = st.form_submit_button("Entra", use_container_width=True)
-    if entra:
-        if hmac.compare_digest(tentativo.encode(), str(password).encode()):
-            st.session_state.autorizzato = True
-            st.rerun()
-        else:
-            st.error("Password non corretta.")
+    st.markdown('<div class="accesso"><div class="hud-nome">J.A.R.V.I.S.</div>'
+                '<div class="accesso-sotto">IDENTIFICAZIONE RICHIESTA</div></div>', unsafe_allow_html=True)
+    _, centro, _ = st.columns([1, 1, 1])
+    with centro:
+        with st.form("accesso"):
+            tentativo = st.text_input("Password", type="password", label_visibility="collapsed",
+                                      placeholder="Password")
+            entra = st.form_submit_button("Accedi", use_container_width=True)
+        if entra:
+            if hmac.compare_digest(tentativo.encode(), str(password).encode()):
+                st.session_state.autorizzato = True
+                st.rerun()
+            else:
+                st.error("Password non corretta.")
     st.stop()
 
 
 controllo_password()
 
+if "domande" not in st.session_state:
+    st.session_state.domande = 0
+    st.session_state.ultima_azione = "Nessuna operazione"
+    st.session_state.avvio = datetime.now(FUSO)
 
 # ---------------------------------------------------------------------------
 # Memoria (Supabase). Se non configurata, usa la memoria temporanea.
@@ -311,6 +415,7 @@ Regole:
 - Se un risultato non basta, usa leggi_pagina sul link più promettente.
 - Quando l'utente ti dice qualcosa di stabile su di sé (nome, gusti, famiglia, lavoro, obiettivi) o ti chiede di ricordare qualcosa, usa salva_ricordo. Non salvare mai password, codici o dati bancari.
 - Se un ricordo è sbagliato o superato, eliminalo con dimentica_ricordo ed eventualmente salvane uno nuovo.
+- Le tue risposte vengono anche lette ad alta voce: inizia sempre con una o due frasi dirette e discorsive che rispondono alla domanda, poi aggiungi eventuali dettagli, elenchi e link.
 - Non inventare: se non sai una cosa e non riesci a trovarla, dillo."""
 
 
@@ -342,6 +447,7 @@ def pensa(storia, stato):
                         argomenti = {}
                     etichetta = ETICHETTE.get(tc.function.name, lambda a: tc.function.name)(argomenti)
                     stato.update(label=etichetta)
+                    st.session_state.ultima_azione = etichetta
                     stato.write(etichetta)
                     esito = esegui_strumento(tc.function.name, argomenti)
                     messaggi.append({"role": "tool", "tool_call_id": tc.id, "content": str(esito)})
@@ -353,9 +459,300 @@ def pensa(storia, stato):
     return f"Al momento non riesco a pensare. Ultimo errore → {ultimo_errore}"
 
 
+
 # ---------------------------------------------------------------------------
-# Interfaccia
+# Interfaccia HUD
 # ---------------------------------------------------------------------------
+# Le icone attorno all'anello: (etichetta, icona, richiesta da inviare a Jarvis).
+# Per cambiarne una basta modificare la riga corrispondente.
+NODI = [
+    ("NOTIZIE", ":material/newspaper:",
+     "Dammi le 5 notizie più importanti di oggi, in Italia e nel mondo, con le fonti."),
+    ("METEO", ":material/partly_cloudy_day:",
+     "Che tempo fa oggi e domani dove vivo? Se non sai dove vivo, chiedimelo."),
+    ("MERCATI", ":material/monitoring:",
+     "Come stanno andando oggi i mercati? Principali indici, euro/dollaro e bitcoin, con le fonti."),
+    ("TECNOLOGIA", ":material/memory:",
+     "Quali sono le novità più interessanti di oggi nel mondo della tecnologia?"),
+    ("SPORT", ":material/sports_soccer:",
+     "Dammi i risultati e le notizie sportive più importanti di oggi."),
+    ("SCIENZA", ":material/science:",
+     "Raccontami una scoperta scientifica recente e spiegamela in modo semplice."),
+    ("MUSICA", ":material/music_note:",
+     "Consigliami 5 brani da ascoltare oggi in base ai miei gusti. Se non li conosci ancora, chiedimeli."),
+    ("CINEMA", ":material/movie:",
+     "Cosa c'è di interessante da vedere al cinema o in streaming in questo periodo?"),
+    ("RICETTE", ":material/restaurant:",
+     "Proponimi una ricetta per stasera, semplice e veloce."),
+    ("VIAGGI", ":material/flight_takeoff:",
+     "Proponimi un'idea per una gita o un weekend fuori porta, partendo da dove vivo."),
+    ("MEMORIA", ":material/neurology:",
+     "Cosa ricordi di me? Fammi un riepilogo ordinato."),
+    ("BLOCCA", ":material/lock:", None),  # chiude la sessione e richiede la password
+]
+RAGGIO_NODI = 42  # distanza delle icone dal centro, in percentuale
+
+
+def angolo(i):
+    return -math.pi / 2 + 2 * math.pi * i / len(NODI)
+
+
+def posizione(i, raggio=RAGGIO_NODI):
+    return 50 + raggio * math.cos(angolo(i)), 50 + raggio * math.sin(angolo(i))
+
+
+def svg_anello():
+    raggi = []
+    for i in range(len(NODI)):
+        c, s = math.cos(angolo(i)), math.sin(angolo(i))
+        raggi.append(f'<line x1="{50 + 22.5 * c:.2f}" y1="{50 + 22.5 * s:.2f}" x2="{50 + 37.5 * c:.2f}" '
+                     f'y2="{50 + 37.5 * s:.2f}" stroke="{CIANO}" stroke-opacity="0.16" stroke-width="0.15"/>')
+    cerchio = f'cx="50" cy="50" fill="none" stroke="{CIANO}"'
+    return (
+        '<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">'
+        '<defs><filter id="bagliore" x="-20%" y="-20%" width="140%" height="140%">'
+        '<feGaussianBlur stdDeviation="0.7" result="b"/><feMerge><feMergeNode in="b"/>'
+        '<feMergeNode in="SourceGraphic"/></feMerge></filter></defs>'
+        f'<circle {cerchio} r="49" stroke-opacity="0.07" stroke-width="0.15"/>'
+        f'<circle {cerchio} r="{RAGGIO_NODI}" stroke-opacity="0.4" stroke-width="0.3" '
+        'stroke-dasharray="0.2 1.15" stroke-linecap="round"/>'
+        + "".join(raggi) +
+        '<g class="hud-ruota">'
+        f'<circle {cerchio} r="33.5" stroke-opacity="0.45" stroke-width="0.9" stroke-dasharray="0.12 1.3"/>'
+        f'<circle {cerchio} r="35.5" stroke-opacity="0.35" stroke-width="0.2" stroke-dasharray="18 7 4 9 26 6"/>'
+        '</g>'
+        '<g class="anello-voce">'
+        '<g class="hud-ruota-inv">'
+        f'<circle {cerchio} r="28" stroke-opacity="0.75" stroke-width="0.7" '
+        'stroke-dasharray="24 5 9 13 34 7" filter="url(#bagliore)"/>'
+        '</g>'
+        f'<circle {cerchio} r="22.5" stroke-opacity="0.95" stroke-width="0.45" filter="url(#bagliore)"/>'
+        f'<circle {cerchio} r="20.5" stroke-opacity="0.22" stroke-width="0.15"/>'
+        '</g>'
+        '</svg>'
+    )
+
+
+SVG_ANELLO = svg_anello()
+
+
+def hud_html(stato="STANDBY", attivo=False):
+    etichette = []
+    for i, (nome, _, _) in enumerate(NODI):
+        x, y = posizione(i)
+        etichette.append(f'<div class="hud-etichetta" style="left:{x:.2f}%;top:{y + 5.4:.2f}%">{nome}</div>')
+    return (
+        '<div class="hud-bg">' + SVG_ANELLO + "".join(etichette) +
+        '<div class="hud-centro"><div class="hud-nome">J.A.R.V.I.S.</div></div>'
+        f'<div class="hud-stato{" attivo" if attivo else ""}">◆ {stato}</div>'
+        '<div class="hud-suggerimento">TOCCA UN\'ICONA O SCRIVI QUI SOTTO</div>'
+        '</div>'
+    )
+
+
+OROLOGIO = """
+<html><head>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600&family=JetBrains+Mono:wght@300&display=swap" rel="stylesheet">
+<style>
+body {margin: 0; background: transparent; overflow: hidden;}
+.ora {font-family: 'Rajdhani', sans-serif; font-weight: 500; font-size: 68px; line-height: 1;
+      color: #AFC0C9; letter-spacing: 2px;}
+.sec {font-family: 'JetBrains Mono', monospace; font-size: 15px; color: #7DD3FC; vertical-align: top; margin-left: 6px;}
+.data {margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(125, 211, 252, 0.28); display: inline-block;
+       font-family: 'Rajdhani', sans-serif; font-weight: 600; letter-spacing: 0.28em; font-size: 12px; color: #6F8592;}
+</style></head><body>
+<div class="ora"><span id="o">--:--</span><span class="sec" id="s"></span></div>
+<div class="data" id="d"></div>
+<script>
+function aggiorna() {
+  const adesso = new Date();
+  const parti = new Intl.DateTimeFormat('it-IT', {timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit',
+                                                 second: '2-digit', hour12: false}).formatToParts(adesso);
+  const v = t => parti.find(p => p.type === t).value;
+  document.getElementById('o').textContent = v('hour') + ':' + v('minute');
+  document.getElementById('s').textContent = v('second');
+  document.getElementById('d').textContent = adesso.toLocaleDateString('it-IT', {timeZone: 'Europe/Rome',
+      weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'}).toUpperCase();
+}
+aggiorna(); setInterval(aggiorna, 1000);
+</script></body></html>
+"""
+
+SCORRI = """<script>
+try {
+  const m = window.parent.document.querySelectorAll('[data-testid="stChatMessage"]');
+  if (m.length >= 2) m[m.length - 2].scrollIntoView({behavior: 'smooth', block: 'start'});
+} catch (e) {}
+</script>"""
+
+
+def barra(etichetta, valore, massimo):
+    pct = 0 if not massimo else max(0, min(100, round(valore / massimo * 100)))
+    return (f'<div class="riga"><span>{etichetta}</span><b>{valore} / {massimo}</b></div>'
+            f'<div class="barra"><div style="width:{pct}%"></div></div>')
+
+
+
+# ---------------------------------------------------------------------------
+# Voce: ascolto (Groq Whisper) e parola (Kokoro, con la voce del browser come riserva)
+# ---------------------------------------------------------------------------
+URL_KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+FILE_KOKORO = ["kokoro-v1.0.int8.onnx", "voices-v1.0.bin"]
+VOCE_MAX_CARATTERI = int(segreto("VOCE_MAX_CARATTERI", 400))
+
+
+def trascrivi(audio):
+    """Trasforma la registrazione del microfono in testo, con Whisper su Groq (gratis)."""
+    chiave = segreto("GROQ_API_KEY")
+    if not chiave:
+        raise RuntimeError("per usare il microfono serve GROQ_API_KEY nei Secrets")
+    client = OpenAI(api_key=chiave, base_url="https://api.groq.com/openai/v1", timeout=60)
+    risultato = client.audio.transcriptions.create(
+        model=segreto("WHISPER_MODEL", "whisper-large-v3-turbo"),
+        file=("voce.wav", audio.getvalue(), "audio/wav"),
+        language="it",
+    )
+    return (risultato.text or "").strip()
+
+
+def testo_da_leggere(testo):
+    """Toglie link, simboli e codice, e tiene solo l'inizio della risposta."""
+    t = re.sub(r"```.*?```", " ", testo, flags=re.S)
+    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", t)
+    t = re.sub(r"https?://\S+", " ", t)
+    t = re.sub(r"(?m)^\s*([-•*]|\d+[.)])\s+", "", t)
+    t = re.sub(r"[*_#>`|~]", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    if len(t) > VOCE_MAX_CARATTERI:
+        taglio = t[:VOCE_MAX_CARATTERI]
+        fine = max(taglio.rfind(". "), taglio.rfind("! "), taglio.rfind("? "))
+        t = taglio[:fine + 1] if fine > 80 else taglio.rsplit(" ", 1)[0] + "…"
+    return t
+
+
+@st.cache_resource(show_spinner=False)
+def carica_kokoro():
+    """Scarica una sola volta il modello di voce (circa 140 MB) e lo tiene pronto."""
+    from kokoro_onnx import Kokoro
+    cartella = Path(tempfile.gettempdir()) / "kokoro"
+    cartella.mkdir(exist_ok=True)
+    percorsi = []
+    for nome in FILE_KOKORO:
+        destinazione = cartella / nome
+        if not destinazione.exists():
+            temporaneo = destinazione.with_suffix(".parziale")
+            with requests.get(URL_KOKORO + nome, stream=True, timeout=300) as r:
+                r.raise_for_status()
+                with open(temporaneo, "wb") as f:
+                    for blocco in r.iter_content(1 << 20):
+                        f.write(blocco)
+            temporaneo.rename(destinazione)
+        percorsi.append(str(destinazione))
+    return Kokoro(*percorsi)
+
+
+def sintetizza(testo):
+    """Restituisce l'audio WAV della frase, letto dalla voce di Kokoro."""
+    import numpy as np
+    kokoro = carica_kokoro()
+    campioni, frequenza = kokoro.create(
+        testo,
+        voice=segreto("VOCE", "im_nicola"),
+        speed=float(segreto("VOCE_VELOCITA", 1.0)),
+        lang="it",
+    )
+    pcm = (np.clip(campioni, -1, 1) * 32767).astype("<i2").tobytes()
+    uscita = io.BytesIO()
+    with wave.open(uscita, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(frequenza)
+        w.writeframes(pcm)
+    return uscita.getvalue()
+
+
+# Questo codice gira nella pagina del browser: suona la voce e fa pulsare l'anello
+VOCE_JS = r"""
+if (!window.__jarvisVoce) {
+  const V = window.__jarvisVoce = {ctx: null, sorgente: null, raf: null};
+  V.sblocca = function () {
+    try {
+      if (!V.ctx) V.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (V.ctx.state === 'suspended') V.ctx.resume();
+    } catch (e) {}
+  };
+  ['pointerdown', 'touchend', 'keydown'].forEach(ev => document.addEventListener(ev, V.sblocca, true));
+  document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.hud-stato')) V.ferma(); }, true);
+  V.hud = () => document.querySelector('.st-key-hud');
+  V.livello = v => { const h = V.hud(); if (h) h.style.setProperty('--voce', Math.max(0, Math.min(1, v)).toFixed(3)); };
+  V.inizio = function () {
+    const h = V.hud(); if (!h) return;
+    h.classList.add('parla');
+    const s = h.querySelector('.hud-stato');
+    if (s) { s.textContent = '◆ IN COMUNICAZIONE'; s.classList.add('attivo'); }
+  };
+  V.fine = function () {
+    cancelAnimationFrame(V.raf); V.livello(0);
+    const h = V.hud(); if (!h) return;
+    h.classList.remove('parla');
+    const s = h.querySelector('.hud-stato');
+    if (s) { s.textContent = '◆ STANDBY'; s.classList.remove('attivo'); }
+  };
+  V.ferma = function () {
+    try { if (V.sorgente) { V.sorgente.onended = null; V.sorgente.stop(); } } catch (e) {}
+    try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
+    V.sorgente = null; V.fine();
+  };
+  V.pulsante = function (azione) {
+    let b = document.getElementById('jarvis-attiva-voce');
+    if (!b) { b = document.createElement('button'); b.id = 'jarvis-attiva-voce'; document.body.appendChild(b); }
+    b.textContent = '🔊  ASCOLTA JARVIS';
+    b.onclick = () => { V.sblocca(); b.remove(); setTimeout(azione, 80); };
+  };
+  V.parlaAudio = async function (b64) {
+    V.ferma(); V.sblocca();
+    if (!V.ctx || V.ctx.state !== 'running') { V.pulsante(() => V.parlaAudio(b64)); return; }
+    const bin = atob(b64); const byte = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) byte[i] = bin.charCodeAt(i);
+    const audio = await V.ctx.decodeAudioData(byte.buffer);
+    const src = V.ctx.createBufferSource(); src.buffer = audio;
+    const an = V.ctx.createAnalyser(); an.fftSize = 1024;
+    src.connect(an); an.connect(V.ctx.destination);
+    const dati = new Uint8Array(an.fftSize); let morbido = 0;
+    const ciclo = () => {
+      an.getByteTimeDomainData(dati);
+      let s = 0; for (const v of dati) { const x = (v - 128) / 128; s += x * x; }
+      morbido = morbido * 0.6 + Math.sqrt(s / dati.length) * 4.5 * 0.4;
+      V.livello(morbido); V.raf = requestAnimationFrame(ciclo);
+    };
+    src.onended = V.fine; V.sorgente = src; V.inizio(); src.start(); ciclo();
+  };
+  V.parlaTesto = function (testo) {
+    V.ferma();
+    if (!window.speechSynthesis) return;
+    const u = new SpeechSynthesisUtterance(testo); u.lang = 'it-IT';
+    const voci = speechSynthesis.getVoices().filter(v => v.lang && v.lang.toLowerCase().startsWith('it'));
+    if (voci.length) u.voice = voci[0];
+    const ciclo = () => { V.livello(0.25 + Math.random() * 0.55); V.raf = setTimeout(() => requestAnimationFrame(ciclo), 90); };
+    u.onstart = () => { V.inizio(); ciclo(); };
+    u.onend = () => { clearTimeout(V.raf); V.fine(); };
+    u.onerror = u.onend;
+    speechSynthesis.speak(u);
+  };
+}
+"""
+
+
+def componente_voce(comando=""):
+    """Inserisce nella pagina il motore della voce ed eventualmente fa parlare Jarvis."""
+    components.html(
+        "<script>try{const W=window.parent;W.Function(" + json.dumps(VOCE_JS) + ")();"
+        + comando + "}catch(e){console.log('Voce Jarvis:',e);}</script>",
+        height=0,
+    )
+
+
+# --- caricamento della conversazione salvata ---
 if "storia" not in st.session_state:
     try:
         st.session_state.storia = memoria.carica_conversazione()
@@ -363,50 +760,144 @@ if "storia" not in st.session_state:
         st.session_state.storia = []
         st.warning(f"Non riesco a leggere la memoria: {e}")
 
+try:
+    elenco_ricordi = memoria.ricordi()
+    errore_memoria = None
+except Exception as e:
+    elenco_ricordi, errore_memoria = [], str(e)
+
+nomi_cervelli = [n for n, _, _ in cervelli()]
+
+# --- menu laterale (si apre con la freccetta in alto a sinistra) ---
 with st.sidebar:
     st.markdown("#### Memoria")
-    try:
-        elenco_ricordi = memoria.ricordi()
-    except Exception as e:
-        elenco_ricordi = []
-        st.caption(f"Memoria non raggiungibile: {e}")
-    if not elenco_ricordi:
-        st.caption("Ancora nessun ricordo. Mi racconti qualcosa di lei.")
+    if errore_memoria:
+        st.caption(f"Memoria non raggiungibile: {errore_memoria}")
+    elif not elenco_ricordi:
+        st.caption("Ancora nessun ricordo.")
     for r in elenco_ricordi:
         c1, c2 = st.columns([0.85, 0.15])
-        c1.markdown(f'<div class="jv-ricordo">{r["testo"]}</div>', unsafe_allow_html=True)
+        c1.markdown(f'<div class="ricordo">{escape(r["testo"])}</div>', unsafe_allow_html=True)
         if c2.button("✕", key=f"del{r['id']}", help="Dimentica"):
             memoria.dimentica(r["id"])
             st.rerun()
     st.divider()
+    st.toggle("Risposte a voce", value=True, key="voce_attiva",
+              help="Jarvis legge ad alta voce l'inizio di ogni risposta")
     if st.button("Nuova conversazione", use_container_width=True):
         memoria.cancella_conversazione()
         st.session_state.storia = []
         st.rerun()
-    nomi = ", ".join(n for n, _, _ in cervelli()) or "nessuno"
-    st.caption(f"Cervello: {nomi}  \nMemoria: {'permanente' if memoria.attiva else 'temporanea'}  \n"
-               f"Ricerca: {'Tavily' if segreto('TAVILY_API_KEY') else 'DuckDuckGo'}")
 
-intestazione()
+# --- posizione delle icone attorno all'anello ---
+st.markdown("<style>" + "".join(
+    f".st-key-hud .st-key-nodo_{i} {{left:{x:.2f}%; top:{y:.2f}%;}}"
+    for i, (x, y) in ((i, posizione(i)) for i in range(len(NODI)))) + "</style>", unsafe_allow_html=True)
 
+col_sx, col_centro, col_dx = st.columns([1, 1.75, 1], gap="large")
+
+with col_sx:
+    with st.container(key="lato_sx"):
+        components.html(OROLOGIO, height=125)
+        ricordi_html = "".join(f'<div class="ricordo">{escape(r["testo"])}</div>'
+                               for r in elenco_ricordi[-5:][::-1])
+        st.markdown(
+            '<div class="pnl"><div class="pnl-titolo">MEMORIA</div>'
+            + (ricordi_html or '<div class="ricordo">Ancora nessun ricordo. Mi racconti qualcosa di lei.</div>')
+            + '</div>', unsafe_allow_html=True)
+
+comando = None
+with col_centro:
+    with st.container(key="hud"):
+        sfondo = st.empty()
+        sfondo.markdown(hud_html(), unsafe_allow_html=True)
+        for i, (nome, icona, richiesta) in enumerate(NODI):
+            if st.button(icona, key=f"nodo_{i}", help=nome.capitalize()):
+                comando = (nome, richiesta)
+
+with col_dx:
+    with st.container(key="lato_dx"):
+        st.markdown(
+            '<div class="pnl"><div class="pnl-titolo">STATO DEL SISTEMA</div>'
+            + barra("Contesto conversazione", min(len(st.session_state.storia), MAX_MESSAGGI_CONTESTO),
+                    MAX_MESSAGGI_CONTESTO)
+            + barra("Ricordi salvati", len(elenco_ricordi), 50)
+            + barra("Domande in questa sessione", st.session_state.domande, 50)
+            + f'<div class="riga"><span>Cervello</span><b>{" · ".join(nomi_cervelli) or "nessuno"}</b></div>'
+            + f'<div class="riga"><span>Memoria</span><b>{"permanente" if memoria.attiva else "temporanea"}</b></div>'
+            + f'<div class="riga"><span>Ricerca</span><b>{"Tavily" if segreto("TAVILY_API_KEY") else "DuckDuckGo"}</b></div>'
+            + '<div class="numeri">'
+            + f'<div>RICORDI<span>{len(elenco_ricordi)}</span></div>'
+            + f'<div>DOMANDE<span>{st.session_state.domande}</span></div>'
+            + f'<div>ONLINE DALLE<span>{st.session_state.avvio:%H:%M}</span></div>'
+            + '</div></div>'
+            + '<div class="pnl"><div class="pnl-titolo">ULTIMA OPERAZIONE</div>'
+            + f'<div class="azione">{escape(st.session_state.ultima_azione)}</div></div>',
+            unsafe_allow_html=True)
+
+# --- conversazione ---
 AVATAR = {"user": ":material/person:", "assistant": ":material/blur_on:"}
-for m in st.session_state.storia:
-    with st.chat_message(m["role"], avatar=AVATAR[m["role"]]):
-        st.markdown(m["content"])
+chat = st.container(key="chat")
+with chat:
+    for m in st.session_state.storia:
+        with st.chat_message(m["role"], avatar=AVATAR[m["role"]]):
+            st.markdown(m["content"])
 
-domanda = st.chat_input("Come posso aiutarla?")
+valore = st.chat_input("Scriva o tocchi il microfono…", accept_audio=True)
+scritta = None
+if valore:
+    scritta = (valore.text or "").strip()
+    if not scritta and valore.audio:
+        try:
+            with st.spinner("Ascolto…"):
+                scritta = trascrivi(valore.audio)
+            st.session_state.ultima_azione = f"Ho sentito: {scritta}"
+        except Exception as e:
+            st.session_state.ultima_azione = f"Microfono: {e}"
+        if not scritta:
+            st.toast("Non sono riuscito a sentirla, riprovi.")
+
+if comando and comando[1] is None:  # BLOCCA
+    st.session_state.autorizzato = False
+    st.rerun()
+
+domanda = scritta or (comando[1] if comando else None)
 if domanda:
     st.session_state.storia.append({"role": "user", "content": domanda})
-    with st.chat_message("user", avatar=AVATAR["user"]):
-        st.markdown(domanda)
-    with st.chat_message("assistant", avatar=AVATAR["assistant"]):
-        with st.status("Sto pensando…", expanded=False) as stato:
-            risposta = pensa(st.session_state.storia, stato)
-            stato.update(label="Fatto", state="complete")
-        st.markdown(risposta)
+    with chat:
+        with st.chat_message("user", avatar=AVATAR["user"]):
+            st.markdown(domanda)
+        with st.chat_message("assistant", avatar=AVATAR["assistant"]):
+            sfondo.markdown(hud_html("ELABORAZIONE", attivo=True), unsafe_allow_html=True)
+            with st.status("Sto pensando…", expanded=False) as stato:
+                risposta = pensa(st.session_state.storia, stato)
+                stato.update(label="Fatto", state="complete")
+            st.markdown(risposta)
+            da_leggere = testo_da_leggere(risposta) if st.session_state.get("voce_attiva", True) else ""
+            if da_leggere:
+                try:
+                    with st.spinner("Preparo la voce… (la prima volta può volerci un minuto)"):
+                        audio_voce = sintetizza(da_leggere)
+                    st.session_state.da_dire = ("audio", base64.b64encode(audio_voce).decode())
+                except Exception as e:
+                    st.session_state.da_dire = ("testo", da_leggere)
+                    st.session_state.ultima_azione = f"Kokoro non disponibile, uso la voce del browser ({e})"
     st.session_state.storia.append({"role": "assistant", "content": risposta})
+    st.session_state.domande += 1
     try:
         memoria.salva_messaggio("user", domanda)
         memoria.salva_messaggio("assistant", risposta)
     except Exception as e:
-        st.caption(f"Non sono riuscito a salvare la conversazione: {e}")
+        st.session_state.ultima_azione = f"Conversazione non salvata: {e}"
+    st.session_state.scorri = True
+    st.rerun()  # ridisegna l'HUD con i numeri aggiornati
+
+if st.session_state.pop("scorri", False):
+    components.html(SCORRI, height=0)
+
+da_dire = st.session_state.pop("da_dire", None)
+if da_dire:
+    funzione = "parlaAudio" if da_dire[0] == "audio" else "parlaTesto"
+    componente_voce(f"W.__jarvisVoce.{funzione}({json.dumps(da_dire[1])});")
+else:
+    componente_voce()
