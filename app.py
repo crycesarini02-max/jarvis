@@ -114,7 +114,16 @@ html, body, .stMarkdown, input, textarea {font-family: 'Inter', sans-serif;}
 .st-key-hud.parla .hud-ruota {animation-duration: 7s;}
 .st-key-hud.parla .hud-ruota-inv {animation-duration: 10s;}
 .st-key-hud.parla .hud-nome {text-shadow: 0 0 calc(14px + var(--voce, 0) * 46px) rgba(125, 211, 252, 0.95);}
-.hud-stato {pointer-events: auto; cursor: pointer;}
+.hud-stato {pointer-events: auto; cursor: pointer; z-index: 4;}
+.hud-tocco {position: absolute; left: 50%; top: 50%; width: 44%; height: 44%; transform: translate(-50%, -50%);
+            border-radius: 50%; pointer-events: auto; cursor: pointer; z-index: 2;
+            -webkit-tap-highlight-color: transparent;}
+.hud-tocco:hover {box-shadow: inset 0 0 40px rgba(125, 211, 252, 0.12);}
+.st-key-hud.ascolta .hud-nome {color: #7DD3FC;}
+.st-key-hud.ascolta .hud-ruota {animation-duration: 12s;}
+.st-key-microfono {position: absolute !important; width: 0 !important; height: 0 !important; overflow: hidden;}
+[data-testid="stDialog"] div[role="dialog"] {background: #0A1216; border: 1px solid rgba(125, 211, 252, 0.3);
+                                             border-radius: 0;}
 #jarvis-attiva-voce {position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 1000;
     font-family: 'Rajdhani', sans-serif; font-weight: 700; letter-spacing: 0.25em; font-size: 13px;
     color: #05080A; background: #7DD3FC; border: none; padding: 12px 22px; cursor: pointer;
@@ -403,7 +412,7 @@ def istruzioni_di_sistema(ricordi):
     adesso = f"{giorni[ora.weekday()]} {ora.day} {mesi[ora.month - 1]} {ora.year}, ore {ora:%H:%M}"
     elenco = "\n".join(f"[{r['id']}] {r['testo']}" for r in ricordi) or "(ancora nessun ricordo)"
     return f"""Sei JARVIS, l'assistente personale dell'utente. Stile: elegante, calmo, preciso, con un tocco di ironia garbata.
-Rispondi in italiano (salvo richiesta diversa), in modo chiaro e conciso; usa elenchi solo quando aiutano davvero.
+Rispondi in italiano (salvo richiesta diversa). Parli a voce: risposte brevi e naturali, di norma 2-4 frasi, senza elenchi puntati, titoli o formattazione.
 
 Data e ora attuali (Italia): {adesso}.
 
@@ -411,11 +420,13 @@ Cosa ricordi dell'utente (memoria permanente, il numero tra parentesi serve per 
 {elenco}
 
 Regole:
-- Per tutto ciò che può essere cambiato di recente (notizie, prezzi, meteo, orari, risultati, persone in carica) usa cerca_sul_web prima di rispondere, e indica le fonti con i link.
+- Per tutto ciò che può essere cambiato di recente (notizie, prezzi, meteo, orari, risultati, persone in carica) usa cerca_sul_web prima di rispondere.
 - Se un risultato non basta, usa leggi_pagina sul link più promettente.
 - Quando l'utente ti dice qualcosa di stabile su di sé (nome, gusti, famiglia, lavoro, obiettivi) o ti chiede di ricordare qualcosa, usa salva_ricordo. Non salvare mai password, codici o dati bancari.
 - Se un ricordo è sbagliato o superato, eliminalo con dimentica_ricordo ed eventualmente salvane uno nuovo.
-- Le tue risposte vengono anche lette ad alta voce: inizia sempre con una o due frasi dirette e discorsive che rispondono alla domanda, poi aggiungi eventuali dettagli, elenchi e link.
+- Non citare le fonti, non nominare i siti consultati e non inserire link, a meno che l'utente non lo chieda esplicitamente.
+- Vai dritto al punto: niente premesse, niente riepiloghi finali, niente domande di cortesia alla fine.
+- Se l'utente chiede più dettagli, allora puoi essere più ampio.
 - Non inventare: se non sai una cosa e non riesci a trovarla, dillo."""
 
 
@@ -466,20 +477,19 @@ def pensa(storia, stato):
 # Le icone attorno all'anello: (etichetta, icona, richiesta da inviare a Jarvis).
 # Per cambiarne una basta modificare la riga corrispondente.
 NODI = [
+    ("CHAT", ":material/folder_open:", "__CHAT__"),  # apre la cartella con la conversazione
     ("NOTIZIE", ":material/newspaper:",
-     "Dammi le 5 notizie più importanti di oggi, in Italia e nel mondo, con le fonti."),
+     "Quali sono le notizie più importanti di oggi, in Italia e nel mondo?"),
     ("METEO", ":material/partly_cloudy_day:",
      "Che tempo fa oggi e domani dove vivo? Se non sai dove vivo, chiedimelo."),
     ("MERCATI", ":material/monitoring:",
-     "Come stanno andando oggi i mercati? Principali indici, euro/dollaro e bitcoin, con le fonti."),
+     "Come stanno andando oggi i mercati? Principali indici, euro/dollaro e bitcoin."),
     ("TECNOLOGIA", ":material/memory:",
      "Quali sono le novità più interessanti di oggi nel mondo della tecnologia?"),
     ("SPORT", ":material/sports_soccer:",
      "Dammi i risultati e le notizie sportive più importanti di oggi."),
-    ("SCIENZA", ":material/science:",
-     "Raccontami una scoperta scientifica recente e spiegamela in modo semplice."),
     ("MUSICA", ":material/music_note:",
-     "Consigliami 5 brani da ascoltare oggi in base ai miei gusti. Se non li conosci ancora, chiedimeli."),
+     "Consigliami qualche brano da ascoltare oggi in base ai miei gusti. Se non li conosci ancora, chiedimeli."),
     ("CINEMA", ":material/movie:",
      "Cosa c'è di interessante da vedere al cinema o in streaming in questo periodo?"),
     ("RICETTE", ":material/restaurant:",
@@ -487,7 +497,7 @@ NODI = [
     ("VIAGGI", ":material/flight_takeoff:",
      "Proponimi un'idea per una gita o un weekend fuori porta, partendo da dove vivo."),
     ("MEMORIA", ":material/neurology:",
-     "Cosa ricordi di me? Fammi un riepilogo ordinato."),
+     "Cosa ricordi di me?"),
     ("BLOCCA", ":material/lock:", None),  # chiude la sessione e richiede la password
 ]
 RAGGIO_NODI = 42  # distanza delle icone dal centro, in percentuale
@@ -537,15 +547,17 @@ SVG_ANELLO = svg_anello()
 
 
 def hud_html(stato="STANDBY", attivo=False):
+    continua = " continua" if st.session_state.get("continua", True) else ""
     etichette = []
     for i, (nome, _, _) in enumerate(NODI):
         x, y = posizione(i)
         etichette.append(f'<div class="hud-etichetta" style="left:{x:.2f}%;top:{y + 5.4:.2f}%">{nome}</div>')
     return (
-        '<div class="hud-bg">' + SVG_ANELLO + "".join(etichette) +
+        f'<div class="hud-bg{continua}">' + SVG_ANELLO + "".join(etichette) +
         '<div class="hud-centro"><div class="hud-nome">J.A.R.V.I.S.</div></div>'
+        '<div class="hud-tocco" title="Tocca per parlare"></div>'
         f'<div class="hud-stato{" attivo" if attivo else ""}">◆ {stato}</div>'
-        '<div class="hud-suggerimento">TOCCA UN\'ICONA O SCRIVI QUI SOTTO</div>'
+        '<div class="hud-suggerimento">TOCCA IL CENTRO PER PARLARE</div>'
         '</div>'
     )
 
@@ -578,14 +590,6 @@ aggiorna(); setInterval(aggiorna, 1000);
 </script></body></html>
 """
 
-SCORRI = """<script>
-try {
-  const m = window.parent.document.querySelectorAll('[data-testid="stChatMessage"]');
-  if (m.length >= 2) m[m.length - 2].scrollIntoView({behavior: 'smooth', block: 'start'});
-} catch (e) {}
-</script>"""
-
-
 def barra(etichetta, valore, massimo):
     pct = 0 if not massimo else max(0, min(100, round(valore / massimo * 100)))
     return (f'<div class="riga"><span>{etichetta}</span><b>{valore} / {massimo}</b></div>'
@@ -598,18 +602,20 @@ def barra(etichetta, valore, massimo):
 # ---------------------------------------------------------------------------
 URL_KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
 FILE_KOKORO = ["kokoro-v1.0.int8.onnx", "voices-v1.0.bin"]
-VOCE_MAX_CARATTERI = int(segreto("VOCE_MAX_CARATTERI", 400))
+VOCE_MAX_CARATTERI = int(segreto("VOCE_MAX_CARATTERI", 700))
 
 
-def trascrivi(audio):
+def trascrivi(audio_byte, tipo="audio/webm"):
     """Trasforma la registrazione del microfono in testo, con Whisper su Groq (gratis)."""
+    estensione = {"audio/mp4": "mp4", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mpeg": "mp3"}.get(
+        tipo.split(";")[0].strip(), "webm")
     chiave = segreto("GROQ_API_KEY")
     if not chiave:
         raise RuntimeError("per usare il microfono serve GROQ_API_KEY nei Secrets")
     client = OpenAI(api_key=chiave, base_url="https://api.groq.com/openai/v1", timeout=60)
     risultato = client.audio.transcriptions.create(
         model=segreto("WHISPER_MODEL", "whisper-large-v3-turbo"),
-        file=("voce.wav", audio.getvalue(), "audio/wav"),
+        file=(f"voce.{estensione}", audio_byte, tipo.split(";")[0].strip() or "audio/webm"),
         language="it",
     )
     return (risultato.text or "").strip()
@@ -698,6 +704,10 @@ if (!window.__jarvisVoce) {
     const s = h.querySelector('.hud-stato');
     if (s) { s.textContent = '◆ STANDBY'; s.classList.remove('attivo'); }
   };
+  V.dopo = function () {
+    if (document.querySelector('.hud-bg.continua') && window.__jarvisMic && window.__jarvisMic.avvia)
+      setTimeout(() => window.__jarvisMic.avvia(), 400);
+  };
   V.ferma = function () {
     try { if (V.sorgente) { V.sorgente.onended = null; V.sorgente.stop(); } } catch (e) {}
     try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
@@ -725,7 +735,7 @@ if (!window.__jarvisVoce) {
       morbido = morbido * 0.6 + Math.sqrt(s / dati.length) * 4.5 * 0.4;
       V.livello(morbido); V.raf = requestAnimationFrame(ciclo);
     };
-    src.onended = V.fine; V.sorgente = src; V.inizio(); src.start(); ciclo();
+    src.onended = () => { V.fine(); V.dopo(); }; V.sorgente = src; V.inizio(); src.start(); ciclo();
   };
   V.parlaTesto = function (testo) {
     V.ferma();
@@ -735,8 +745,8 @@ if (!window.__jarvisVoce) {
     if (voci.length) u.voice = voci[0];
     const ciclo = () => { V.livello(0.25 + Math.random() * 0.55); V.raf = setTimeout(() => requestAnimationFrame(ciclo), 90); };
     u.onstart = () => { V.inizio(); ciclo(); };
-    u.onend = () => { clearTimeout(V.raf); V.fine(); };
-    u.onerror = u.onend;
+    u.onend = () => { clearTimeout(V.raf); V.fine(); V.dopo(); };
+    u.onerror = () => { clearTimeout(V.raf); V.fine(); };
     speechSynthesis.speak(u);
   };
 }
@@ -783,7 +793,9 @@ with st.sidebar:
             st.rerun()
     st.divider()
     st.toggle("Risposte a voce", value=True, key="voce_attiva",
-              help="Jarvis legge ad alta voce l'inizio di ogni risposta")
+              help="Jarvis legge ad alta voce le risposte")
+    st.toggle("Conversazione continua", value=True, key="continua",
+              help="Dopo aver risposto, Jarvis torna ad ascoltarla da solo")
     if st.button("Nuova conversazione", use_container_width=True):
         memoria.cancella_conversazione()
         st.session_state.storia = []
@@ -835,53 +847,186 @@ with col_dx:
             + f'<div class="azione">{escape(st.session_state.ultima_azione)}</div></div>',
             unsafe_allow_html=True)
 
-# --- conversazione ---
-AVATAR = {"user": ":material/person:", "assistant": ":material/blur_on:"}
-chat = st.container(key="chat")
-with chat:
-    for m in st.session_state.storia:
-        with st.chat_message(m["role"], avatar=AVATAR[m["role"]]):
-            st.markdown(m["content"])
+# --- microfono: tocca il centro dell'anello, parla, Jarvis capisce da solo quando hai finito ---
+MICROFONO_JS = r"""
+export default function (component) {
+  const M = window.__jarvisMic = window.__jarvisMic || {attivo: false};
+  M.invia = component.setTriggerValue;
+  if (M.pronto) return;
+  M.pronto = true;
 
-valore = st.chat_input("Scriva o tocchi il microfono…", accept_audio=True)
-scritta = None
-if valore:
-    scritta = (valore.text or "").strip()
-    if not scritta and valore.audio:
-        try:
-            with st.spinner("Ascolto…"):
-                scritta = trascrivi(valore.audio)
-            st.session_state.ultima_azione = f"Ho sentito: {scritta}"
-        except Exception as e:
-            st.session_state.ultima_azione = f"Microfono: {e}"
-        if not scritta:
-            st.toast("Non sono riuscito a sentirla, riprovi.")
+  const hud = () => document.querySelector('.st-key-hud');
+  const stato = (testo, acceso) => {
+    const s = document.querySelector('.hud-stato');
+    if (s) { s.textContent = '◆ ' + testo; s.classList.toggle('attivo', !!acceso); }
+  };
+  const livello = v => { const h = hud(); if (h) h.style.setProperty('--voce', Math.max(0, Math.min(1, v)).toFixed(3)); };
+
+  M.avvia = async function () {
+    if (M.attivo) return;
+    const V = window.__jarvisVoce;
+    if (V) { V.ferma(); V.sblocca(); }
+    let flusso;
+    try {
+      flusso = await navigator.mediaDevices.getUserMedia(
+        {audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+    } catch (e) {
+      stato('MICROFONO NON CONSENTITO'); setTimeout(() => stato('STANDBY'), 3500); return;
+    }
+    M.attivo = true;
+    let ctx = V && V.ctx;
+    if (!ctx) { ctx = new (window.AudioContext || window.webkitAudioContext)(); if (V) V.ctx = ctx; }
+    if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
+    const fonte = ctx.createMediaStreamSource(flusso);
+    const an = ctx.createAnalyser(); an.fftSize = 1024; fonte.connect(an);
+    const dati = new Float32Array(an.fftSize);
+    const tipi = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    const tipo = tipi.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+    const rec = new MediaRecorder(flusso, tipo ? {mimeType: tipo} : undefined);
+    const pezzi = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) pezzi.push(e.data); };
+
+    const inizio = performance.now();
+    let parlato = false, ultimoSuono = inizio, tempoSopra = 0, prec = inizio;
+    let rumore = 0, misure = 0, invia = false;
+    const h = hud(); if (h) h.classList.add('ascolta');
+    stato('IN ASCOLTO', true);
+
+    const chiudi = (conInvio) => {
+      if (!M.attivo) return;
+      M.attivo = false; invia = conInvio;
+      cancelAnimationFrame(M.raf);
+      try { rec.stop(); } catch (e) {}
+    };
+    M.ferma = () => chiudi(parlato);
+
+    rec.onstop = () => {
+      flusso.getTracks().forEach(t => t.stop());
+      try { fonte.disconnect(); } catch (e) {}
+      const h2 = hud(); if (h2) h2.classList.remove('ascolta');
+      livello(0);
+      if (!invia || !pezzi.length) {
+        stato(parlato ? 'STANDBY' : 'NON HO SENTITO NULLA');
+        if (!parlato) setTimeout(() => stato('STANDBY'), 2500);
+        return;
+      }
+      stato('ELABORAZIONE', true);
+      const blob = new Blob(pezzi, {type: rec.mimeType || tipo || 'audio/webm'});
+      const lettore = new FileReader();
+      lettore.onloadend = () => M.invia('audio', {dati: String(lettore.result).split(',')[1], tipo: blob.type});
+      lettore.readAsDataURL(blob);
+    };
+    rec.start(250);
+
+    const ciclo = () => {
+      an.getFloatTimeDomainData(dati);
+      let s = 0; for (const v of dati) s += v * v;
+      const rms = Math.sqrt(s / dati.length);
+      const ora = performance.now(), dt = ora - prec, trascorso = ora - inizio; prec = ora;
+      if (trascorso < 350) { rumore = (rumore * misure + rms) / (misure + 1); misure++; }
+      const soglia = Math.max(0.015, Math.min(0.06, rumore * 2.5));
+      livello(rms * 7);
+      if (rms > soglia) { tempoSopra += dt; ultimoSuono = ora; if (tempoSopra > 200) parlato = true; }
+      else { tempoSopra = Math.max(0, tempoSopra - dt / 2); }
+      if (parlato && ora - ultimoSuono > 1300) return chiudi(true);   // silenzio dopo aver parlato: invio
+      if (!parlato && trascorso > 8000) return chiudi(false);         // nessuno ha parlato
+      if (trascorso > 45000) return chiudi(parlato);                  // limite di sicurezza
+      M.raf = requestAnimationFrame(ciclo);
+    };
+    ciclo();
+  };
+
+  document.addEventListener('click', e => {
+    if (!e.target.closest || !e.target.closest('.hud-tocco')) return;
+    if (M.attivo) M.ferma(); else M.avvia();
+  }, true);
+}
+"""
+
+try:
+    from streamlit.components import v2 as componenti_v2
+    MICROFONO = componenti_v2.component("jarvis_microfono", html="<span></span>", js=MICROFONO_JS)
+except Exception:
+    MICROFONO = None  # versione di Streamlit troppo vecchia: resta solo la scrittura
+
+audio_mic = None
+if MICROFONO is not None:
+    with st.container(key="microfono"):
+        esito_mic = MICROFONO(key="mic", on_audio_change=lambda: None)
+    audio_mic = getattr(esito_mic, "audio", None)
+
+
+# --- la cartella CHAT: cronologia e campo per scrivere ---
+@st.dialog("Conversazione", width="large")
+def finestra_chat():
+    avatar = {"user": ":material/person:", "assistant": ":material/blur_on:"}
+    if not st.session_state.storia:
+        st.caption("Ancora nessun messaggio. Tocchi il centro dell'anello e parli, oppure scriva qui sotto.")
+    for m in st.session_state.storia[-40:]:
+        with st.chat_message(m["role"], avatar=avatar[m["role"]]):
+            st.markdown(m["content"])
+    with st.form("scrivi", clear_on_submit=True, border=False):
+        testo = st.text_input("Scrivi a Jarvis", label_visibility="collapsed", placeholder="Scriva a Jarvis…")
+        c1, c2 = st.columns(2)
+        invia = c1.form_submit_button("Invia", use_container_width=True, type="primary")
+        nuova = c2.form_submit_button("Nuova conversazione", use_container_width=True)
+    if invia and testo.strip():
+        st.session_state.domanda_pendente = testo.strip()
+        st.rerun()
+    if nuova:
+        memoria.cancella_conversazione()
+        st.session_state.storia = []
+        st.rerun()
+
+
+class StatoHud:
+    """Mostra sotto l'anello cosa sta facendo Jarvis mentre ragiona."""
+    VOCI = {"Cerco": "RICERCA IN CORSO", "Leggo": "LETTURA", "Memorizzo": "MEMORIZZO",
+            "Dimentico": "AGGIORNO LA MEMORIA"}
+
+    def __init__(self, posto):
+        self.posto = posto
+
+    def update(self, label="", **_):
+        testo = next((v for k, v in self.VOCI.items() if str(label).startswith(k)), "ELABORAZIONE")
+        self.posto.markdown(hud_html(testo, attivo=True), unsafe_allow_html=True)
+
+    def write(self, *_, **__):
+        pass
+
 
 if comando and comando[1] is None:  # BLOCCA
     st.session_state.autorizzato = False
     st.rerun()
+if comando and comando[1] == "__CHAT__":
+    finestra_chat()
 
-domanda = scritta or (comando[1] if comando else None)
+domanda = st.session_state.pop("domanda_pendente", None)
+if audio_mic and not domanda:
+    sfondo.markdown(hud_html("TRASCRIZIONE", attivo=True), unsafe_allow_html=True)
+    try:
+        domanda = trascrivi(base64.b64decode(audio_mic["dati"]), audio_mic.get("tipo") or "audio/webm")
+        st.session_state.ultima_azione = f"Ho sentito: {domanda}" if domanda else "Non ho capito l'audio"
+    except Exception as e:
+        st.session_state.ultima_azione = f"Microfono: {e}"
+    if not domanda:
+        sfondo.markdown(hud_html("NON HO CAPITO, RIPROVI"), unsafe_allow_html=True)
+if not domanda and comando and comando[1] not in (None, "__CHAT__"):
+    domanda = comando[1]
+
 if domanda:
     st.session_state.storia.append({"role": "user", "content": domanda})
-    with chat:
-        with st.chat_message("user", avatar=AVATAR["user"]):
-            st.markdown(domanda)
-        with st.chat_message("assistant", avatar=AVATAR["assistant"]):
-            sfondo.markdown(hud_html("ELABORAZIONE", attivo=True), unsafe_allow_html=True)
-            with st.status("Sto pensando…", expanded=False) as stato:
-                risposta = pensa(st.session_state.storia, stato)
-                stato.update(label="Fatto", state="complete")
-            st.markdown(risposta)
-            da_leggere = testo_da_leggere(risposta) if st.session_state.get("voce_attiva", True) else ""
-            if da_leggere:
-                try:
-                    with st.spinner("Preparo la voce… (la prima volta può volerci un minuto)"):
-                        audio_voce = sintetizza(da_leggere)
-                    st.session_state.da_dire = ("audio", base64.b64encode(audio_voce).decode())
-                except Exception as e:
-                    st.session_state.da_dire = ("testo", da_leggere)
-                    st.session_state.ultima_azione = f"Kokoro non disponibile, uso la voce del browser ({e})"
+    sfondo.markdown(hud_html("ELABORAZIONE", attivo=True), unsafe_allow_html=True)
+    risposta = pensa(st.session_state.storia, StatoHud(sfondo))
+    da_leggere = testo_da_leggere(risposta) if st.session_state.get("voce_attiva", True) else ""
+    if da_leggere:
+        sfondo.markdown(hud_html("PREPARO LA VOCE", attivo=True), unsafe_allow_html=True)
+        try:
+            audio_voce = sintetizza(da_leggere)
+            st.session_state.da_dire = ("audio", base64.b64encode(audio_voce).decode())
+        except Exception as e:
+            st.session_state.da_dire = ("testo", da_leggere)
+            st.session_state.ultima_azione = f"Kokoro non disponibile, uso la voce del browser ({e})"
     st.session_state.storia.append({"role": "assistant", "content": risposta})
     st.session_state.domande += 1
     try:
@@ -889,11 +1034,7 @@ if domanda:
         memoria.salva_messaggio("assistant", risposta)
     except Exception as e:
         st.session_state.ultima_azione = f"Conversazione non salvata: {e}"
-    st.session_state.scorri = True
-    st.rerun()  # ridisegna l'HUD con i numeri aggiornati
-
-if st.session_state.pop("scorri", False):
-    components.html(SCORRI, height=0)
+    st.rerun()  # ridisegna l'HUD con i numeri aggiornati e fa parlare Jarvis
 
 da_dire = st.session_state.pop("da_dire", None)
 if da_dire:
