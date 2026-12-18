@@ -10,6 +10,7 @@ Non serve modificare questo file: tutte le chiavi vanno nei "Secrets" di Streaml
 """
 
 import base64
+import hashlib
 import hmac
 import io
 import json
@@ -428,6 +429,26 @@ def invia_telegram(testo):
         return "Telegram non è ancora collegato: manca TELEGRAM_CHAT_ID nei Secrets (vedi il menu laterale)."
     telegram("sendMessage", chat_id=str(segreto("TELEGRAM_CHAT_ID")), text=str(testo).strip()[:4000])
     return "Messaggio inviato su Telegram."
+
+
+def segreto_webhook():
+    """Codice segreto condiviso con la funzione jarvis-telegram: solo Telegram conosce questo valore."""
+    return hashlib.sha256(("jarvis-webhook:" + str(segreto("TELEGRAM_TOKEN"))).encode()).hexdigest()[:48]
+
+
+def attiva_chat_telegram():
+    url = (segreto("SUPABASE_URL") or "").rstrip("/") + "/functions/v1/jarvis-telegram"
+    telegram("setWebhook", url=url, secret_token=segreto_webhook(), allowed_updates=["message"],
+             drop_pending_updates=True)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def stato_chat_telegram(_token):
+    try:
+        info = telegram("getWebhookInfo")
+        return bool(info.get("url")), info.get("last_error_message") or ""
+    except Exception as e:
+        return False, str(e)
 
 
 def trova_chat_telegram():
@@ -1037,7 +1058,19 @@ with st.sidebar:
     if not segreto("TELEGRAM_TOKEN"):
         st.caption("Non configurato: manca TELEGRAM_TOKEN nei Secrets.")
     elif segreto("TELEGRAM_CHAT_ID"):
-        st.caption("Collegato ✓")
+        attiva, ultimo_errore = stato_chat_telegram(segreto("TELEGRAM_TOKEN"))
+        st.caption("Messaggi da Jarvis: collegati ✓  \n"
+                   + ("Chat su Telegram: attiva ✓" if attiva else "Chat su Telegram: non ancora attiva"))
+        if ultimo_errore:
+            st.caption(f"Ultimo errore della chat: {ultimo_errore}")
+        if st.button("Riattiva la chat su Telegram" if attiva else "Attiva la chat su Telegram",
+                     use_container_width=True):
+            try:
+                attiva_chat_telegram()
+                stato_chat_telegram.clear()
+                st.success("Fatto! Ora può scrivere o mandare vocali a Jarvis su Telegram.")
+            except Exception as e:
+                st.error(f"Telegram: {e}")
     else:
         st.caption("Scriva /start al suo bot su Telegram, poi prema il pulsante.")
         if st.button("Trova il mio codice Telegram", use_container_width=True):
