@@ -1,7 +1,0 @@
-streamlit
-openai
-requests
-ddgs
-tzdata
-kokoro-onnx
-numpy
